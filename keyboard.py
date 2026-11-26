@@ -11,6 +11,7 @@ from aiogram.types import (
 )
 from dotenv import load_dotenv
 
+import late_notifications
 from formatters import format_route_info, format_route_page
 from request import get_details, set_late
 
@@ -139,8 +140,8 @@ async def handle_details(call: types.CallbackQuery):
 
         _, number, page = parts
         page = int(page)
-        if not call.message:
-            raise ValueError()
+        if not isinstance(call.message, types.Message):
+            raise TypeError()
         user_id = call.message.chat.id
 
         logger.info(
@@ -179,6 +180,9 @@ async def handle_details(call: types.CallbackQuery):
 
 @router_keyboard.callback_query(lambda call: call.data.startswith("late"))
 async def handle_inline_button(call: types.CallbackQuery):
+    if not call.data or not isinstance(call.message, types.Message):
+        await call.answer("⚠️ Неверный формат", show_alert=True)
+        return
     user_id = call.message.chat.id
     action, number = call.data.split(":")  # Убрали text из callback_data
     logger.info(
@@ -202,28 +206,87 @@ async def handle_inline_button(call: types.CallbackQuery):
         )
 
 
+# (chat_id, message_id) of confirmations being processed right now.
+# shortcut: per-process only, use shared storage if the bot ever runs as several replicas.
+_late_in_progress: set[tuple[int, int]] = set()
+
+
+def late_result_text(number: str, messages: list[str] | None, sent: int) -> str:
+    if messages is None:
+        return f"Не удалось получить уведомления о задержке рейса {number} от 1С."
+    if not messages:
+        return f"1С не вернула уведомлений для рейса {number}."
+    if sent == len(messages):
+        return f"Уведомления о задержке рейса {number} отправлены: {sent} из {len(messages)}."
+    if sent:
+        return (
+            f"Уведомления о задержке рейса {number} отправлены частично: "
+            f"{sent} из {len(messages)}."
+        )
+    return f"Не удалось отправить уведомления о задержке рейса {number}."
+
+
 # Обработчик callback-кнопок
 @router_keyboard.callback_query(lambda call: call.data.split(":")[0] in ["yes", "no"])
 async def handle_yes_no_button(call: types.CallbackQuery):
-    user_id = call.message.chat.id
-    action, number = call.data.split(":")
+    parts = (call.data or "").split(":")
+    if len(parts) != 2 or not parts[1] or not isinstance(call.message, types.Message):
+        logger.warning(f"Некорректный callback_data: {call.data}")
+        await call.answer("⚠️ Неверный формат", show_alert=True)
+        return
+    action, number = parts
+    message = call.message
+    user_id = call.from_user.id
     logger.info(
         f"Получен запрос от пользователя {user_id} для номера {number} с действием {action}."
     )
-    try:
-        if action == "yes":
-            await set_late(number)
-            await call.message.edit_text(
-                text=f"Уведомление успешно отправлено для номера рейса {number}"
-            )
+    if str(user_id) not in run_chats:
+        logger.warning(f"Not authorized user trying to confirm late: {user_id}")
+        await call.answer("Нет доступа", show_alert=True)
+        return
 
-        elif action == "no":
-            await call.message.edit_text(
+    if action == "no":
+        try:
+            await message.edit_text(
                 text=f"Уведоление не отправлено для рейса: {number}"
             )
+            await call.answer()
+        except Exception as e:
+            logger.error(
+                f"Ошибка при отмене от пользователя {user_id}: {type(e).__name__}"
+            )
+        return
 
+    if late_notifications.LATE_CONFIG is None:
         await call.answer()
+        await message.edit_text(
+            text=f"Отправка уведомлений о задержке не настроена. Рейс {number} не обработан."
+        )
+        return
+
+    key = (message.chat.id, message.message_id)
+    if key in _late_in_progress:  # no await between check and add, so this is race-free
+        await call.answer("⏳ Уже отправляется")
+        return
+    _late_in_progress.add(key)
+    try:
+        logger.info(f"Пользователь {user_id} подтвердил задержку рейса {number}")
+        await call.answer()
+        # Removes the yes/no buttons before calling 1C.
+        await message.edit_text(
+            text=f"⏳ Отправка уведомлений о задержке рейса {number}..."
+        )
+        messages = await set_late(number)
+        sent = await late_notifications.send_late_messages(messages) if messages else 0
+        if messages:
+            logger.info(
+                f"Задержка рейса {number}: всего {len(messages)}, "
+                f"отправлено {sent}, ошибок {len(messages) - sent}"
+            )
+        await message.edit_text(text=late_result_text(number, messages, sent))
     except Exception as e:
         logger.error(
-            f"Ошибка при обработке callback-кнопки от пользователя {user_id}: {e}"
+            f"Ошибка при обработке задержки рейса {number} от {user_id}: {type(e).__name__}"
         )
+    finally:
+        _late_in_progress.discard(key)

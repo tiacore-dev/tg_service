@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import datetime, timedelta
 
@@ -14,6 +15,20 @@ logging.basicConfig(
 # Создаем роутер для регистрации хендлеров
 router_main = Router()
 
+
+def response_error(response_text: str | None) -> str | None:
+    """error_msg from a {"error": ..., "error_msg": ...} reply; None means success."""
+    if response_text is None:
+        return "сервис недоступен"
+    try:
+        data = json.loads(response_text)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(data, dict) and "error" in data and "error_msg" in data:
+        return str(data["error_msg"])
+    return None
+
+
 # Указываем часовой пояс Новосибирска
 tz_novosibirsk = pytz.timezone("Asia/Novosibirsk")
 
@@ -21,6 +36,8 @@ tz_novosibirsk = pytz.timezone("Asia/Novosibirsk")
 @router_main.message(F.text.startswith("/start"))
 async def send_welcome(message: types.Message):
     user = message.from_user
+    if not user or message.text is None:
+        return
     user_id = user.id
     username = user.username
     key = message.text.split(" ")[1] if len(message.text.split(" ")) > 1 else ""
@@ -31,11 +48,10 @@ async def send_welcome(message: types.Message):
     response_data = await send_request("add_user", payload)
     logger.info(f"Ответ от сервера авторизации: {response_data}")
 
-    if "error" in response_data and "error_msg" in response_data:
-        await message.answer(f"Ошибка авторизации: {response_data['error_msg']}")
-        logger.error(
-            f"Authorization error for user {username}: {response_data['error_msg']}"
-        )
+    error_msg = response_error(response_data)
+    if error_msg:
+        await message.answer(f"Ошибка авторизации: {error_msg}")
+        logger.error(f"Authorization error for user {username}: {error_msg}")
     else:
         await message.answer("Вы успешно авторизованы!")
         logger.info(f"User {username} (ID: {user_id}) authorized successfully.")
@@ -93,6 +109,8 @@ async def handle_button2(message: types.Message, bot: Bot):
 
 @router_main.message(F.content_type == "text")
 async def sent_message(message: types.Message):
+    if not message.from_user:
+        return
     user_id = str(message.from_user.id)
     payload = {"userid": user_id, "text": message.text}
     logger.info(f"User ID: {user_id} sent a message: {message.text}")
@@ -100,8 +118,7 @@ async def sent_message(message: types.Message):
     response_data = await send_request("send_message", payload)
     logger.info(f"Ответ от сервера отправки сообщений: {response_data}")
 
-    if "error" in response_data and "error_msg" in response_data:
-        await message.answer(f"Ошибка отправки сообщения: {response_data['error_msg']}")
-        logger.error(
-            f"Message sending error for user {user_id}: {response_data['error_msg']}"
-        )
+    error_msg = response_error(response_data)
+    if error_msg:
+        await message.answer(f"Ошибка отправки сообщения: {error_msg}")
+        logger.error(f"Message sending error for user {user_id}: {error_msg}")

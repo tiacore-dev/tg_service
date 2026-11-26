@@ -27,7 +27,7 @@ async def get_routes(date):
             headers = {"Content-Type": "application/json"}
             logger.info("Отправа запроса на роуты")
             async with session.post(
-                url_routes, data=json.dumps(payload), headers=headers
+                url_routes or "", data=json.dumps(payload), headers=headers
             ) as response:
                 logger.info(f"Статус: {response.status}")
                 if response.status == 200:
@@ -40,7 +40,7 @@ async def get_routes(date):
                         logger.error(f"Ошибка при декодировании JSON: {json_error}")
                         return {"error": f"Неправильный формат ответа: {text_response}"}
                 else:
-                    text_response = await response.content()  # Получаем текст
+                    text_response = await response.text()  # Получаем текст
                     logger.info(f"Полученный ответ: {text_response}")
                     return {"error": f"HTTP Error: {response.status}"}
     except Exception as e:
@@ -48,33 +48,38 @@ async def get_routes(date):
         return {"error": str(e)}
 
 
-async def set_late(number):
+async def set_late(number) -> list[str] | None:
+    """Ask 1C for route delay notifications. Returns the messages, or None on any failure."""
+    payload = {"token": token, "number": number}
+    headers = {"Content-Type": "application/json"}
+    logger.info(f"Запрос уведомлений о задержке рейса {number}")
     try:
-        async with aiohttp.ClientSession() as session:
-            payload = {"token": token, "number": number}
-            logger.info(f"Номер: {number}")
-            headers = {"Content-Type": "application/json"}
-            logger.info("Отправа запроса на роуты")
-            async with session.post(
-                url_late, data=json.dumps(payload), headers=headers
-            ) as response:
-                logger.info(f"Статус: {response.status}")
-                if response.status == 200:
-                    text_response = await response.text()  # Получаем текст
-                    logger.info(f"Полученный ответ: {text_response}")
-                    try:
-                        # Пробуем преобразовать в JSON
-                        return json.loads(text_response)
-                    except json.JSONDecodeError as json_error:
-                        logger.error(f"Ошибка при декодировании JSON: {json_error}")
-                        return {"error": f"Неправильный формат ответа: {text_response}"}
-                else:
-                    text_response = await response.content()  # Получаем текст
-                    logger.info(f"Полученный ответ: {text_response}")
-                    return {"error": f"HTTP Error: {response.status}"}
+        async with (
+            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session,
+            session.post(
+                url_late or "", data=json.dumps(payload), headers=headers
+            ) as response,
+        ):
+            logger.info(f"URL_LATE статус: {response.status}")
+            if response.status != 200:
+                return None
+            body = await response.text()
     except Exception as e:
-        logger.error(f"Ошибка при выполнении POST запроса: {e}")
-        return {"error": str(e)}
+        # Type only: aiohttp error text can carry the request URL.
+        logger.error(f"Ошибка запроса URL_LATE для рейса {number}: {type(e).__name__}")
+        return None
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        logger.error(f"URL_LATE вернул не JSON для рейса {number}")
+        return None
+
+    messages = data.get("messages") if isinstance(data, dict) else None
+    if not isinstance(messages, list) or not all(isinstance(m, str) for m in messages):
+        logger.error(f"URL_LATE вернул некорректное поле messages для рейса {number}")
+        return None
+    logger.info(f"1С вернула {len(messages)} уведомлений для рейса {number}")
+    return messages
 
 
 async def get_details(number):
@@ -85,7 +90,7 @@ async def get_details(number):
             headers = {"Content-Type": "application/json"}
             logger.info("Отправа запроса на роуты")
             async with session.post(
-                url_details, data=json.dumps(payload), headers=headers
+                url_details or "", data=json.dumps(payload), headers=headers
             ) as response:
                 logger.info(f"Статус: {response.status}")
                 if response.status == 200:
@@ -99,7 +104,7 @@ async def get_details(number):
                         logger.error(f"Ошибка при декодировании JSON: {json_error}")
                         return {"error": f"Неправильный формат ответа: {text_response}"}
                 else:
-                    text_response = await response.content()  # Получаем текст
+                    text_response = await response.text()  # Получаем текст
                     logger.info(f"Полученный ответ: {text_response}")
                     return {"error": f"HTTP Error: {response.status}"}
     except Exception as e:
@@ -109,9 +114,9 @@ async def get_details(number):
 
 async def send_request(text, payload):
     if text == "add_user":
-        url = db_url + db_add_user_endpoint
+        url = (db_url or "") + (db_add_user_endpoint or "")
     elif text == "send_message":
-        url = db_url + db_sent_message_endpoint
+        url = (db_url or "") + (db_sent_message_endpoint or "")
     else:
         logger.error("No url provided")
         return

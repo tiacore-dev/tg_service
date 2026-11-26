@@ -13,6 +13,7 @@ from aiogram.types import (
 from aiohttp import web
 from dotenv import load_dotenv
 
+import late_notifications
 from handlers import router_main  # Импортируем router из handlers
 from keyboard import router_keyboard
 from logger import logger
@@ -90,11 +91,15 @@ async def set_bot_commands():
 
 async def main():
     logger.info("Бот запущен")
-    await set_bot_commands()  # Добавляем команды в Telegram
-    await asyncio.gather(
-        start_web_server(),  # Запуск веб-сервера
-        dp.start_polling(bot),  # Запуск бота
-    )
+    try:
+        await set_bot_commands()  # Добавляем команды в Telegram
+        await asyncio.gather(
+            start_web_server(),  # Запуск веб-сервера
+            dp.start_polling(bot),  # Запуск бота
+        )
+    finally:
+        if late_notifications.late_bot:
+            await late_notifications.late_bot.session.close()
 
 
 if __name__ == "__main__":

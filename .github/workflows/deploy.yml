@@ -26,6 +26,6 @@ jobs:
 
       - name: Deploy to Production
         if: github.ref_name == 'master'
-        run: ssh -o StrictHostKeyChecking=no -t ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} "cd apps/tg_service && git pull origin master && docker compose down && docker compose up --build -d"
+        run: ssh -o StrictHostKeyChecking=no -t ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} "cd /opt/apps/tg_service && git pull origin master && docker compose down && docker compose up --build -d"
 
       
