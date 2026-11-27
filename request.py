@@ -62,6 +62,11 @@ async def set_late(number) -> list[str] | None:
         ):
             logger.info(f"URL_LATE статус: {response.status}")
             if response.status != 200:
+                # Error bodies only: a 200 body carries notification texts and stays unlogged.
+                error_body = (await response.text(errors="replace"))[:500]
+                logger.error(
+                    f"URL_LATE вернул {response.status} для рейса {number}: {error_body}"
+                )
                 return None
             body = await response.text()
     except Exception as e:
